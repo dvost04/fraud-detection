@@ -30,8 +30,10 @@ def score_transactions(transactions: pd.DataFrame, accounts: pd.DataFrame) -> pd
 
 def summarize_results(scored: pd.DataFrame, chargebacks: pd.DataFrame) -> pd.DataFrame:
     # One row per charged-back transaction, so a transaction with several
-    # chargeback records is counted once (its losses are added together).
-    losses = chargebacks.groupby("transaction_id", as_index=False).agg(
+    # chargeback records is counted once. Exact duplicate records (the same
+    # chargeback entered twice) are dropped first so their loss is not doubled;
+    # distinct records for one transaction (e.g. partial losses) are added together.
+    losses = chargebacks.drop_duplicates().groupby("transaction_id", as_index=False).agg(
         loss_amount_usd=("loss_amount_usd", "sum")
     )
 
@@ -79,6 +81,22 @@ def data_quality_warnings(
         warnings.append(
             f"{len(no_account)} transaction(s) have no matching account, so account history "
             f"(e.g. prior chargebacks) was not scored: {sorted(no_account['transaction_id'].tolist())}"
+        )
+
+    dup_tx = transactions.loc[transactions["transaction_id"].duplicated(), "transaction_id"]
+    if not dup_tx.empty:
+        warnings.append(
+            f"{dup_tx.nunique()} transaction_id value(s) appear more than once and are counted "
+            f"more than once: {sorted(dup_tx.unique().tolist())}"
+        )
+
+    cb_losses = chargebacks.drop_duplicates().groupby("transaction_id")["loss_amount_usd"].sum()
+    amounts = transactions.drop_duplicates("transaction_id").set_index("transaction_id")["amount_usd"]
+    over = cb_losses[cb_losses > amounts.reindex(cb_losses.index)]
+    if not over.empty:
+        warnings.append(
+            f"{len(over)} transaction(s) have recorded losses above the transaction amount: "
+            f"{sorted(over.index.tolist())}"
         )
 
     return warnings
