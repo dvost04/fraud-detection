@@ -9,6 +9,7 @@ from risk_rules import label_risk, score_transaction
 
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+LABEL_ORDER = ["high", "medium", "low"]
 
 
 def load_inputs() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -28,34 +29,67 @@ def score_transactions(transactions: pd.DataFrame, accounts: pd.DataFrame) -> pd
 
 
 def summarize_results(scored: pd.DataFrame, chargebacks: pd.DataFrame) -> pd.DataFrame:
+    # One row per charged-back transaction, so a transaction with several
+    # chargeback records is counted once (its losses are added together).
+    losses = chargebacks.groupby("transaction_id", as_index=False).agg(
+        loss_amount_usd=("loss_amount_usd", "sum")
+    )
+
+    df = scored.merge(losses, on="transaction_id", how="left")
+    df["is_chargeback"] = df["loss_amount_usd"].notna().astype(int)
+    df["loss_amount_usd"] = df["loss_amount_usd"].fillna(0)
+
     summary = (
-        scored.groupby("risk_label", as_index=False)
+        df.groupby("risk_label", observed=True)
         .agg(
             transactions=("transaction_id", "count"),
             total_amount_usd=("amount_usd", "sum"),
             avg_amount_usd=("amount_usd", "mean"),
+            chargebacks=("is_chargeback", "sum"),
+            fraud_loss_usd=("loss_amount_usd", "sum"),
         )
-        .sort_values("risk_label")
+        # Always show every label, highest risk first, even if it is empty.
+        .reindex(LABEL_ORDER, fill_value=0)
+        .rename_axis("risk_label")
+        .reset_index()
     )
 
-    known_fraud = scored.merge(chargebacks[["transaction_id"]], on="transaction_id", how="left", indicator=True)
-    known_fraud["is_chargeback"] = (known_fraud["_merge"] == "both").astype(int)
-
-    fraud_by_label = (
-        known_fraud.groupby("risk_label", as_index=False)
-        .agg(
-            chargebacks=("is_chargeback", "sum")
-        )
-    )
-
-    summary = summary.merge(fraud_by_label, on="risk_label", how="left")
-    summary["chargeback_rate"] = summary["chargebacks"] / summary["transactions"]
+    summary["chargeback_rate"] = (summary["chargebacks"] / summary["transactions"]).fillna(0)
+    total_loss = summary["fraud_loss_usd"].sum()
+    summary["share_of_fraud_loss"] = summary["fraud_loss_usd"] / total_loss if total_loss else 0.0
     return summary
+
+
+def data_quality_warnings(
+    transactions: pd.DataFrame, accounts: pd.DataFrame, chargebacks: pd.DataFrame
+) -> list[str]:
+    """Plain-language warnings about input rows that the report cannot use correctly."""
+    warnings = []
+
+    unmatched = chargebacks[~chargebacks["transaction_id"].isin(transactions["transaction_id"])]
+    if not unmatched.empty:
+        warnings.append(
+            f"{len(unmatched)} chargeback(s) did not match any transaction "
+            f"(${unmatched['loss_amount_usd'].sum():,.2f} of losses not in the summary): "
+            f"{sorted(unmatched['transaction_id'].tolist())}"
+        )
+
+    no_account = transactions[~transactions["account_id"].isin(accounts["account_id"])]
+    if not no_account.empty:
+        warnings.append(
+            f"{len(no_account)} transaction(s) have no matching account, so account history "
+            f"(e.g. prior chargebacks) was not scored: {sorted(no_account['transaction_id'].tolist())}"
+        )
+
+    return warnings
 
 
 def main() -> None:
     accounts, transactions, chargebacks = load_inputs()
     scored = score_transactions(transactions, accounts)
+
+    for warning in data_quality_warnings(transactions, accounts, chargebacks):
+        print(f"WARNING: {warning}")
 
     print("\nTop 10 scored transactions\n")
     print(
