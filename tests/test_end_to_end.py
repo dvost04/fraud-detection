@@ -75,6 +75,20 @@ def test_scoring_does_not_use_the_fraud_outcome(real_inputs):
     )
 
 
+# Worked out by hand from the rules in risk_rules.py and the rows in data/*.csv.
+EXPECTED_SCORES = {
+    50001: 0, 50002: 25, 50003: 100, 50004: 20, 50005: 35,
+    50006: 100, 50007: 5, 50008: 50, 50009: 20, 50010: 25,
+    50011: 100, 50012: 0, 50013: 80, 50014: 100, 50015: 80,
+    50016: 5, 50017: 30, 50018: 35, 50019: 85, 50020: 0,
+}
+
+
+def test_every_transaction_has_expected_score(scored):
+    actual = dict(zip(scored["transaction_id"], scored["risk_score"]))
+    assert actual == EXPECTED_SCORES
+
+
 def test_confirmed_fraud_is_never_labeled_low(real_inputs, scored):
     _, _, chargebacks = real_inputs
     fraud = scored[scored["transaction_id"].isin(chargebacks["transaction_id"])]

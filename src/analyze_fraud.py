@@ -10,6 +10,7 @@ from risk_rules import label_risk, score_transaction
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 LABEL_ORDER = ["high", "medium", "low"]
+SCORING_COLUMNS = ["device_risk_score", "is_international", "amount_usd", "velocity_24h", "failed_logins_24h"]
 
 
 def load_inputs() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -81,6 +82,21 @@ def data_quality_warnings(
         warnings.append(
             f"{len(no_account)} transaction(s) have no matching account, so account history "
             f"(e.g. prior chargebacks) was not scored: {sorted(no_account['transaction_id'].tolist())}"
+        )
+
+    # A blank value fails every rule check, so it silently scores as "no risk".
+    blank = transactions[transactions[SCORING_COLUMNS].isna().any(axis=1)]
+    if not blank.empty:
+        warnings.append(
+            f"{len(blank)} transaction(s) have blank risk fields, which score as no risk: "
+            f"{sorted(blank['transaction_id'].tolist())}"
+        )
+
+    not_positive = chargebacks[~(chargebacks["loss_amount_usd"] > 0)]
+    if not not_positive.empty:
+        warnings.append(
+            f"{len(not_positive)} chargeback(s) have a zero, negative or blank loss but are still "
+            f"counted as fraud: {sorted(not_positive['transaction_id'].tolist())}"
         )
 
     dup_tx = transactions.loc[transactions["transaction_id"].duplicated(), "transaction_id"]

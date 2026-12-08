@@ -2,7 +2,7 @@
 import pandas as pd
 import pytest
 
-from analyze_fraud import LABEL_ORDER, data_quality_warnings, summarize_results
+from analyze_fraud import LABEL_ORDER, SCORING_COLUMNS, data_quality_warnings, summarize_results
 
 EXPECTED_COLUMNS = [
     "risk_label",
@@ -17,11 +17,12 @@ EXPECTED_COLUMNS = [
 
 
 def make_scored():
-    # 1 high, 2 medium, 3 low; amounts chosen so every total is easy to check by hand.
+    # 1 high, 2 medium, 3 low; amounts chosen so every total is easy to check by hand,
+    # and so the low average ($40) differs from its median ($20).
     return pd.DataFrame(
         {
             "transaction_id": [1, 2, 3, 4, 5, 6],
-            "amount_usd": [1000.0, 200.0, 400.0, 10.0, 20.0, 30.0],
+            "amount_usd": [1000.0, 200.0, 400.0, 10.0, 20.0, 90.0],
             "risk_label": ["high", "medium", "medium", "low", "low", "low"],
         }
     )
@@ -66,7 +67,7 @@ def test_volume_metrics_by_label():
 
     assert row(summary, "high")[["transactions", "total_amount_usd", "avg_amount_usd"]].tolist() == [1, 1000, 1000]
     assert row(summary, "medium")[["transactions", "total_amount_usd", "avg_amount_usd"]].tolist() == [2, 600, 300]
-    assert row(summary, "low")[["transactions", "total_amount_usd", "avg_amount_usd"]].tolist() == [3, 60, 20]
+    assert row(summary, "low")[["transactions", "total_amount_usd", "avg_amount_usd"]].tolist() == [3, 120, 40]
 
 
 def test_fraud_metrics_by_label():
@@ -150,7 +151,15 @@ def test_inputs_are_not_modified():
 # ---------- Data-quality warnings ----------
 
 def make_transactions(**overrides):
-    data = {"transaction_id": [1, 2], "account_id": [10, 10], "amount_usd": [100.0, 50.0]}
+    data = {
+        "transaction_id": [1, 2],
+        "account_id": [10, 10],
+        "amount_usd": [100.0, 50.0],
+        "device_risk_score": [10, 20],
+        "is_international": [0, 0],
+        "velocity_24h": [1, 1],
+        "failed_logins_24h": [0, 0],
+    }
     data.update(overrides)
     return pd.DataFrame(data)
 
@@ -189,3 +198,20 @@ def test_warns_when_loss_exceeds_transaction_amount():
 
 def test_loss_equal_to_amount_is_not_a_warning():
     assert data_quality_warnings(make_transactions(), ACCOUNTS, make_chargebacks([(2, 50.0)])) == []
+
+
+@pytest.mark.parametrize("column", SCORING_COLUMNS)
+def test_warns_on_blank_risk_field(column):
+    transactions = make_transactions()
+    transactions[column] = transactions[column].astype(float)
+    transactions.loc[1, column] = None
+    warnings = data_quality_warnings(transactions, ACCOUNTS, make_chargebacks([]))
+    assert len(warnings) == 1
+    assert "blank risk fields" in warnings[0] and "[2]" in warnings[0]
+
+
+@pytest.mark.parametrize("loss", [0.0, -45.2, None])
+def test_warns_on_zero_negative_or_blank_loss(loss):
+    warnings = data_quality_warnings(make_transactions(), ACCOUNTS, make_chargebacks([(1, loss)]))
+    assert len(warnings) == 1
+    assert "zero, negative or blank loss" in warnings[0] and "[1]" in warnings[0]
