@@ -39,7 +39,7 @@ def summarize_results(scored: pd.DataFrame, chargebacks: pd.DataFrame) -> pd.Dat
 
     df = scored.merge(losses, on="transaction_id", how="left")
     df["is_chargeback"] = df["loss_amount_usd"].notna().astype(int)
-    df["loss_amount_usd"] = df["loss_amount_usd"].fillna(0)
+    df["loss_amount_usd"] = df["loss_amount_usd"].astype(float).fillna(0)
 
     summary = (
         df.groupby("risk_label", observed=True)
